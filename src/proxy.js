@@ -5,7 +5,7 @@
 //
 //   POST /claude/<app>/v1/messages                              Anthropic
 //   GET  /tts/<app>/v1/voices  and  /v1/models                  ElevenLabs
-//   POST /tts/<app>/v1/text-to-speech/<voice>                   ElevenLabs, cached in R2
+//   POST /tts/<app>/v1/text-to-speech/<voice>                   ElevenLabs, cached in R2 (an older model's clip will do)
 //   PUT  /tts/<app>/v1/clips/<voice>?model_id=&output_format=   a clip read elsewhere, into that cache
 //   POST /gemini/<app>/v1beta/models/<model>:generateContent    Google
 //   PUT  /files/<app>/<kind>/<id>   and   GET the same           the app's own files (covers) in R2
@@ -180,10 +180,15 @@ async function tts({ route, request, url, env, ctx, cors, app, fail, ip }) {
   if (Object.keys(body).some(k => !TTS_FIELDS.has(k))) return fail(400, 'only text, model_id and language_code are served here');
 
   // The same words in the same voice are the same clip, whoever asks: read once, kept in R2.
+  // A clip read with an older model of the same line is kept and served instead of reading
+  // the words again; X-Clip-Model says which model the clip is.
   const cacheKey = await clipKey(route.app, voice, body.model_id, format, body.text);
   const out = { 'Content-Type': 'audio/mpeg', 'Cache-Control': 'private, max-age=31536000', ...cors };
-  const hit = await env.VOICE_CACHE.get(cacheKey);
-  if (hit) return new Response(await hit.arrayBuffer(), { status: 200, headers: { ...out, 'X-Source': 'cache' } });
+  for (const model of [body.model_id, ...(OLDER_MODELS[body.model_id] || [])]) {
+    const key = model === body.model_id ? cacheKey : await clipKey(route.app, voice, model, format, body.text);
+    const hit = await env.VOICE_CACHE.get(key);
+    if (hit) return new Response(await hit.arrayBuffer(), { status: 200, headers: { ...out, 'X-Source': 'cache', 'X-Clip-Model': model } });
+  }
 
   const stop = await gate(env, route.app, app, env.TTS_LIMIT, ip);
   if (stop) return fail(429, stop.message, stop.kind);
@@ -200,8 +205,11 @@ async function tts({ route, request, url, env, ctx, cors, app, fail, ip }) {
       charge(env, route.app, (body.text.length / 1000) * TTS_USD_PER_1000_CHARS),
     ]));
   }
-  return new Response(audio, { status: 200, headers: { ...out, 'X-Source': 'elevenlabs' } });
+  return new Response(audio, { status: 200, headers: { ...out, 'X-Source': 'elevenlabs', 'X-Clip-Model': body.model_id } });
 }
+
+/** Clips read with these older models are good enough for a newer one: they are not read again. */
+const OLDER_MODELS = { eleven_v4: ['eleven_v3'] };
 
 const TTS_FIELDS = new Set(['text', 'model_id', 'language_code']);
 

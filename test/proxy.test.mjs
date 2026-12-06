@@ -264,6 +264,32 @@ test('uploads: a clip the app already has fills the cache, and the request for i
   } finally { calls.restore(); }
 });
 
+test('speech: a clip read with v3 is served for v4, never read again or replaced', async () => {
+  const calls = upstreams();
+  try {
+    const e = env();
+    const say = (text, model_id) => worker.fetch(send('/tts/italiano/v1/text-to-speech/voiceA?output_format=mp3_44100_64', { body: { text, model_id, language_code: 'it' } }), e);
+    await say('Ciao!', 'eleven_v3');
+    assert.equal(calls.length, 1);
+    const keys = [...e.VOICE_CACHE.store.keys()].filter(k => !k.startsWith('_meta/'));
+
+    const old = await say('Ciao!', 'eleven_v4');
+    assert.equal(old.headers.get('X-Source'), 'cache');
+    assert.equal(old.headers.get('X-Clip-Model'), 'eleven_v3');
+    assert.equal(new TextDecoder().decode(await old.arrayBuffer()), 'MP3:Ciao!');
+    assert.equal(calls.length, 1, 'ElevenLabs is not asked again');
+    assert.deepEqual([...e.VOICE_CACHE.store.keys()].filter(k => !k.startsWith('_meta/')), keys, 'nothing new is stored');
+
+    // Words that have no clip yet are read with v4.
+    const fresh = await say('Grazie!', 'eleven_v4');
+    assert.equal(fresh.headers.get('X-Source'), 'elevenlabs');
+    assert.equal(fresh.headers.get('X-Clip-Model'), 'eleven_v4');
+    assert.equal(calls[1].body.model_id, 'eleven_v4');
+    // A v4 clip is never taken for a v3 request.
+    assert.equal((await say('Grazie!', 'eleven_v3')).headers.get('X-Source'), 'elevenlabs');
+  } finally { calls.restore(); }
+});
+
 test('uploads: only mp3, with its text, within the size and the daily allowance', async () => {
   const e = env();
   const clip = (bytes, headers = { 'X-Clip-Text': 'hello' }, query = '?model_id=eleven_v3&output_format=mp3_44100_64') =>
