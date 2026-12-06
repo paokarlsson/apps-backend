@@ -52,3 +52,7 @@ export const TTS_MAX_CHARS = 5000;
 // Uploads: the largest single file, and how much one app may upload per day (UTC).
 export const UPLOAD_MAX_BYTES = { clip: 4 * 1024 * 1024, file: 6 * 1024 * 1024 };
 export const UPLOAD_DAILY_BYTES = 300 * 1024 * 1024;
+
+// Apps that may search addresses and fetch car routes with the Worker's
+// OpenRouteService key (src/ors.js, secret ORS_API_KEY).
+export const ORS_APPS = ['bromsfri'];

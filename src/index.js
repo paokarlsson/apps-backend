@@ -6,6 +6,7 @@
 //   POST /live  {app, kind, event?, trip?, ...}      Claude writes a line, ElevenLabs speaks it
 //   GET  /limits?tile=I_J                            speed limits for one ~1 km map tile (JSON)
 //   GET  /health                                     configuration check, no secrets
+//   POST/GET /ors/<app>/…                            OpenRouteService routes and search with the Worker's key (ors.js)
 //
 // Plus pass-through routes for the sibling apps, which keep their own prompts
 // and only borrow the keys: /claude/<app>/…, /tts/<app>/…, /gemini/<app>/…
@@ -18,6 +19,7 @@ import { LIVE_KINDS, buildRequest, cleanLine } from './countess.js';
 import { parseTile, getTile } from './limits.js';
 import { proxyRoute, proxy, spentToday, uploadedToday } from './proxy.js';
 import { APPS } from './apps.js';
+import { orsRoute, ors } from './ors.js';
 
 const DEFAULTS = {
   ANTHROPIC_URL: 'https://api.anthropic.com',
@@ -47,6 +49,11 @@ export default {
       if (!cors) return json({ error: 'origin not allowed' }, 403);
       return proxy(route, request, url, env, ctx, cors);
     }
+    const orsPath = orsRoute(url.pathname);
+    if (orsPath) {
+      if (!cors) return json({ error: 'origin not allowed' }, 403);
+      return ors(orsPath, request, url, env, cors);
+    }
     try {
       if (url.pathname === '/health' && request.method === 'GET') {
         return json({
@@ -54,11 +61,13 @@ export default {
           anthropicKey: !!env.ANTHROPIC_API_KEY,
           elevenlabsKey: !!env.ELEVENLABS_API_KEY,
           geminiKey: !!env.GEMINI_API_KEY,
+          orsKey: !!env.ORS_API_KEY,
           voice: !!voiceFor(env, 'the-driver'),
           cache: !!env.VOICE_CACHE,
           rateLimit: !!env.LIVE_LIMIT,
           limitsRateLimit: !!env.LIMITS_LIMIT,
           proxyRateLimit: !!env.AI_LIMIT && !!env.TTS_LIMIT,
+          orsRateLimit: !!env.ORS_LIMIT,
           apps: await appSpend(env),
           claudeModel: cfg(env, 'CLAUDE_MODEL'),
           ttsModel: cfg(env, 'TTS_MODEL'),
