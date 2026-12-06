@@ -311,7 +311,7 @@ test('uploads: only mp3, with its text, within the size and the daily allowance'
   assert.equal(await clip(MP3, { 'X-Clip-Text': 'other' }), 429);
 });
 
-test('files: italiano keeps its covers, a new one replaces the old, other kinds and apps are refused', async () => {
+test('files: italiano keeps a cover per book, written once; other kinds and apps are refused', async () => {
   const e = env();
   const cover = (bytes, type = 'image/png', path = '/files/italiano/covers/book-1') => worker.fetch(put(path, bytes, { 'Content-Type': type }), e);
   assert.equal((await cover(PNG)).status, 201);
@@ -320,17 +320,110 @@ test('files: italiano keeps its covers, a new one replaces the old, other kinds 
   assert.equal(got.headers.get('Content-Type'), 'image/png');
   assert.deepEqual(new Uint8Array(await got.arrayBuffer()), PNG);
 
+  // Anyone may publish, so nobody may replace: the first cover stays.
   const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 1]);
-  assert.equal((await cover(jpeg, 'image/jpeg')).status, 201);
+  const again = await cover(jpeg, 'image/jpeg');
+  assert.equal(again.status, 200);
+  assert.deepEqual(await again.json(), { stored: false });
   const now = await worker.fetch(send('/files/italiano/covers/book-1', { method: 'GET' }), e);
-  assert.equal(now.headers.get('Content-Type'), 'image/jpeg');
+  assert.equal(now.headers.get('Content-Type'), 'image/png');
 
-  assert.equal((await cover(PNG, 'image/jpeg')).status, 415, 'the bytes must be what the type says');
-  assert.equal((await cover(MP3, 'audio/mpeg')).status, 415);
-  assert.equal((await cover(PNG, 'image/png', '/files/italiano/texts/book-1')).status, 404);
+  assert.equal((await cover(PNG, 'image/jpeg', '/files/italiano/covers/book-2')).status, 415, 'the bytes must be what the type says');
+  assert.equal((await cover(MP3, 'audio/mpeg', '/files/italiano/covers/book-2')).status, 415);
+  assert.equal((await cover(PNG, 'image/png', '/files/italiano/songs/book-1')).status, 404);
   assert.equal((await cover(PNG, 'image/png', '/files/svengelska/covers/book-1')).status, 404);
   assert.equal((await cover(PNG, 'image/png', '/files/italiano/covers/../x')).status, 404);
   assert.equal((await worker.fetch(send('/files/italiano/covers/missing', { method: 'GET' }), e)).status, 404);
+  assert.equal((await worker.fetch(send('/files/italiano/covers', { method: 'GET' }), e)).status, 404, 'covers are not listed');
+});
+
+const TEXT = (id, extra = {}) => ({
+  id,
+  title: 'Il caffè',
+  sv: 'Kaffet',
+  nota: '',
+  level: 2,
+  source: 'ai',
+  sentences: [{ it: 'Bevo un caffè.', sv: 'Jag dricker en kaffe.' }],
+  lexicon: { caffè: { sv: 'kaffe' } },
+  question: { sv: 'Vad dricker hen?', options: ['kaffe', 'te'], answer: 0 },
+  ...extra,
+});
+const BOOK = (id, extra = {}) => ({
+  id,
+  title: 'La gita',
+  sv: 'Utflykten',
+  names: ['Gino'],
+  lexicon: {},
+  own: { topic: 'en utflykt', level: 3, createdAt: 1, cast: 'Gino', plan: [] },
+  chapters: [{ n: 1, pages: [TEXT('p1', { level: undefined })], songs: [] }],
+  ...extra,
+});
+const publish = (e, kind, id, body, headers = {}) => worker.fetch(send(`/files/italiano/${kind}/${id}`, { method: 'PUT', body, headers }), e);
+
+test('shared texts: anyone publishes, once; the list shows id, level and title', async () => {
+  const e = env();
+  assert.equal((await publish(e, 'texts', 'ai-1', TEXT('ai-1'))).status, 201);
+  assert.equal((await publish(e, 'texts', 'ai-2', TEXT('ai-2', { level: 5, title: 'Perché è così?' }))).status, 201);
+  assert.equal((await publish(e, 'texts', 'ai-3', TEXT('ai-3', { level: 7 }))).status, 201);
+
+  // The same id again is no error and changes nothing.
+  const twice = await publish(e, 'texts', 'ai-1', TEXT('ai-1', { title: 'Altro' }));
+  assert.equal(twice.status, 200);
+  assert.deepEqual(await twice.json(), { stored: false });
+
+  const listed = await worker.fetch(send('/files/italiano/texts', { method: 'GET' }), e);
+  assert.equal(listed.status, 200);
+  const { items } = await listed.json();
+  assert.deepEqual(items.map(i => [i.id, i.level, i.title]), [['ai-1', 2, 'Il caffè'], ['ai-2', 5, 'Perché è così?'], ['ai-3', 7, 'Il caffè']], 'every page, accents intact');
+  assert.ok(items.every(i => /^\d{4}-/.test(i.createdAt)));
+
+  const got = await worker.fetch(send('/files/italiano/texts/ai-2', { method: 'GET' }), e);
+  assert.equal(got.status, 200);
+  assert.equal(got.headers.get('Content-Type'), 'application/json');
+  assert.equal((await got.json()).title, 'Perché è così?');
+  assert.equal((await worker.fetch(send('/files/italiano/texts/missing', { method: 'GET' }), e)).status, 404);
+});
+
+test('shared texts and books: what the app cannot read is refused', async () => {
+  const e = env();
+  const status = (kind, id, body, headers) => publish(e, kind, id, body, headers).then(r => r.status);
+  assert.equal(await status('texts', 'ai-1', TEXT('ai-2')), 400, 'the id must match the path');
+  assert.equal(await status('texts', 'ai-1', TEXT('ai-1', { level: null })), 400, 'a pasted text has no level and is not published');
+  assert.equal(await status('texts', 'ai-1', TEXT('ai-1', { level: 8 })), 400);
+  assert.equal(await status('texts', 'ai-1', TEXT('ai-1', { sentences: [] })), 400);
+  assert.equal(await status('texts', 'ai-1', TEXT('ai-1', { question: undefined })), 400);
+  assert.equal(await status('texts', 'ai-1', 'not json'), 400);
+  assert.equal(await status('texts', 'ai-1', TEXT('ai-1'), { 'Content-Type': 'text/plain' }), 415);
+  assert.equal(await status('texts', 'ai-1', TEXT('ai-1', { padding: 'x'.repeat(256 * 1024) })), 413);
+  assert.equal(await status('books', 'b-1', BOOK('b-1', { own: undefined })), 400, 'only own books');
+  assert.equal(await status('books', 'b-1', BOOK('b-1', { chapters: [{ n: 1, pages: [{ id: 'p' }], songs: [] }] })), 400);
+  assert.equal(e.VOICE_CACHE.store.size, 0);
+
+  assert.equal(await status('books', 'b-1', BOOK('b-1')), 201);
+  const { items } = await (await worker.fetch(send('/files/italiano/books', { method: 'GET' }), e)).json();
+  assert.deepEqual(items.map(i => [i.id, i.level, i.title]), [['b-1', 3, 'La gita']]);
+  assert.equal((await worker.fetch(send('/files/svengelska/texts', { method: 'GET' }), e)).status, 404);
+  assert.equal((await worker.fetch(send('/files/italiano/texts', { method: 'PUT', body: {} }), e)).status, 404);
+});
+
+test('shared texts: with review on, what is published waits and is neither listed nor served', async () => {
+  const e = env();
+  APPS.italiano.review = true;
+  try {
+    assert.equal((await publish(e, 'texts', 'ai-1', TEXT('ai-1'))).status, 201);
+  } finally {
+    APPS.italiano.review = false;
+  }
+  const { items } = await (await worker.fetch(send('/files/italiano/texts', { method: 'GET' }), e)).json();
+  assert.deepEqual(items, []);
+  assert.equal((await worker.fetch(send('/files/italiano/texts/ai-1', { method: 'GET' }), e)).status, 404);
+});
+
+test('shared texts count against the upload allowance', async () => {
+  const e = env({ UPLOAD_LIMIT: fakeLimiter(0) });
+  assert.equal((await publish(e, 'texts', 'ai-1', TEXT('ai-1'))).status, 429);
+  assert.equal(e.VOICE_CACHE.store.size, 0);
 });
 
 test('the preflight allows PUT and the clip text header', async () => {
