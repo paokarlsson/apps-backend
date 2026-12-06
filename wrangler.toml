@@ -52,6 +52,12 @@ name = "ORS_LIMIT"
 namespace_id = "7308"
 simple = { limit = 60, period = 60 }
 
+# Drive logs that users send for calibration (src/logs.js), per IP.
+[[ratelimits]]
+name = "LOG_LIMIT"
+namespace_id = "7307"
+simple = { limit = 10, period = 60 }
+
 [vars]
 # Where the app is served from. Comma-separated, no trailing slash.
 ALLOWED_ORIGINS = "https://paokarlsson.github.io"

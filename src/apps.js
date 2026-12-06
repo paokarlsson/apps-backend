@@ -56,3 +56,14 @@ export const UPLOAD_DAILY_BYTES = 300 * 1024 * 1024;
 // Apps that may search addresses and fetch car routes with the Worker's
 // OpenRouteService key (src/ors.js, secret ORS_API_KEY).
 export const ORS_APPS = ['bromsfri'];
+
+// Apps that may send drive logs to PUT /logs/<app>/… (see logs.js), with the
+// largest single log and how much the app may send in one day (UTC). The R2
+// bucket's free tier is 10 GB in all, shared with the speech cache.
+export const LOG_APPS = {
+  bromsfri: {
+    // A log with all raw sensor data is a few MB per hour once gzipped.
+    maxBytes: 40 * 1024 * 1024,
+    dailyBytes: 1024 * 1024 * 1024,
+  },
+};

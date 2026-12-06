@@ -1,8 +1,9 @@
 # apps-backend
 
-The server behind three small web apps: [The Driver](https://github.com/paokarlsson/the-driver), [svengelska](https://github.com/paokarlsson/svengelska) and [italiano](https://github.com/paokarlsson/italiano). It is one Cloudflare Worker that holds the API keys, so none of the apps carries a key or asks anyone for one.
+The server behind four small web apps: [The Driver](https://github.com/paokarlsson/the-driver), [svengelska](https://github.com/paokarlsson/svengelska), [italiano](https://github.com/paokarlsson/italiano) and [Bromsfri körning](https://github.com/paokarlsson/ecodriving). It is one Cloudflare Worker that holds the API keys, so none of the apps carries a key or asks anyone for one.
 
 - **The Driver:** writes the Countess's lines with Claude, speaks them with ElevenLabs and caches the audio in R2 (`/bank`, `/live`), and fetches speed limits from OpenStreetMap, cached per map tile (`/limits`).
+- **Bromsfri körning:** address search and car routes from OpenRouteService with the Worker's key (`/ors`), and drive logs that a user sends on purpose, for calibrating the app, which that user can list and delete (`/logs`).
 - **svengelska and italiano:** pass-through routes to Claude, ElevenLabs and Gemini, each app with its own ceilings and daily budget, a shared speech cache, and uploads of clips and covers the apps already have (`/claude/<app>`, `/tts/<app>`, `/gemini/<app>`, `/files/<app>`).
 
 The Worker is still deployed under its old name, **`the-driver-voice`** (`name` in `wrangler.toml`). Its address, its secrets, its R2 bucket and its rate limits all belong to that name, so keeping it means the apps and Cloudflare need no change. Deploying from this repo replaces the whole Worker: everything it serves has to be here.
@@ -16,10 +17,12 @@ It used to live in the `worker/` folder of the-driver; it moved here so that the
 1. [Setup (Cloudflare, step by step)](#setup-cloudflare-step-by-step)
 2. [Pointing the apps at it](#pointing-the-apps-at-it)
 3. [Lending the keys to svengelska and italiano](#lending-the-keys-to-svengelska-and-italiano)
-4. [Trying the prompt](#trying-the-prompt)
-5. [Costs and limits](#costs-and-limits)
-6. [Troubleshooting](#troubleshooting)
-7. [Development](#development)
+4. [Routes and address search for Bromsfri](#routes-and-address-search-for-bromsfri)
+5. [Drive logs from Bromsfri](#drive-logs-from-bromsfri)
+6. [Trying the prompt](#trying-the-prompt)
+7. [Costs and limits](#costs-and-limits)
+8. [Troubleshooting](#troubleshooting)
+9. [Development](#development)
 
 ---
 
@@ -174,6 +177,50 @@ To change a budget or the allowed models, edit `src/apps.js` and deploy. The app
 
 ---
 
+## Routes and address search for Bromsfri
+
+Bromsfri körning gets its car routes (with altitude) and its address search from OpenRouteService, run by HeiGIT. The key is here, so nobody using the app needs one of their own. The app builds the request as it would for `api.heigit.org` and sends it to the Worker without a key (`src/ors.js`):
+
+| Route | Goes to |
+|---|---|
+| `POST /ors/<app>/openrouteservice/v2/directions/driving-car/geojson` | a car route between two points |
+| `GET /ors/<app>/pelias/v1/search?text=…` | address search |
+| `GET /ors/<app>/pelias/v1/autocomplete?text=…` | address search while the user types |
+
+- **Only these three paths.** A route request may only carry `coordinates` (exactly two points), `elevation`, `instructions`, `units`, `bearings`, `preference` and `language`. A search may only carry `text`, `boundary.country`, `size` (at most 20), `focus.point.lat`, `focus.point.lon`, `layers` and `lang`. Anything else gets 400 and is not forwarded.
+- **Only listed apps** (`ORS_APPS` in `src/apps.js`, now just `bromsfri`).
+- **Nothing is stored.** The search text and the coordinates pass through to HeiGIT, and the answer comes straight back.
+- **The quota is HeiGIT's:** the key's daily and per-minute quotas (see [account.heigit.org](https://account.heigit.org)) are shared by everybody who uses the app. When they run out, HeiGIT answers 429, and the Worker passes that on unchanged. It costs nothing, so there is no budget to track here. To keep one phone or one script from using up the whole quota, each IP may make 60 requests a minute (`ORS_LIMIT`). Searching while typing makes about one request a second.
+
+To turn it on:
+
+1. Create a free key at [account.heigit.org](https://account.heigit.org).
+2. `npx wrangler secret put ORS_API_KEY` and paste the key.
+3. `npx wrangler deploy`.
+4. `curl -s -H "Origin: $ORIGIN" $URL/health` shows `"orsKey": true` and `"orsRateLimit": true`.
+5. Try a search: `curl -s -H "Origin: $ORIGIN" "$URL/ors/bromsfri/pelias/v1/search?text=Kungsgatan&boundary.country=SE&size=1"`.
+
+---
+
+## Drive logs from Bromsfri
+
+Bromsfri körning has two buttons under each drive log, *Skicka med GPS* and *Skicka utan GPS*. Nothing is sent without one of them being pressed, and the logs are only for calibrating the app (`src/logs.js`).
+
+| Route | What it does |
+|---|---|
+| `PUT /logs/<app>/<anonId>/<logId>?gps=1\|0` | Stores one log, JSON or gzipped JSON, in R2 as `logs/<app>/<anonId>/<logId>.<gps\|nogps>.json[.gz]`. Sending the same log and variant again replaces it. |
+| `GET /logs/<app>/<anonId>` | Lists what is stored for the ID (the app's *Hämta en kopia av det jag delat*). |
+| `DELETE /logs/<app>/<anonId>` | Removes all of it (the app's *Ta bort allt jag har delat*). |
+
+- **The key:** every request carries `X-Delete-Key`, a random secret the phone makes for each anonymous ID. The first log for an ID stores a SHA-256 hash of it, and after that only the same key may add to, list or delete that ID's logs. The key itself is never stored.
+- **Without GPS** the app has already removed coordinates, heading, destination, road names, the compass and the map data before sending. Speed, altitude, sensors and OBD remain.
+- **Limits** (`LOG_APPS` in `src/apps.js`): 40 MB per log, 1 GB per app per day, and 10 requests a minute per IP (`LOG_LIMIT`). An hour's log with all raw data is a few MB gzipped. The R2 free tier is 10 GB in all, shared with the speech cache.
+- **Only listed apps** can send logs; anything else gets 404.
+- **Getting the logs:** in the Cloudflare dashboard (R2 → the bucket → `logs/`), or `npx wrangler r2 object get the-driver-voice-cache/logs/bromsfri/<anonId>/<file> --remote --file <file>`. A `.gz` file is unpacked with `gunzip`.
+- **How long they are kept:** until the user deletes them, unless the bucket has a lifecycle rule. To delete them automatically after, for example, a year: `npx wrangler r2 bucket lifecycle add the-driver-voice-cache logs-expiry logs/ --expire-days 365`.
+
+`/health` shows `logRateLimit` and, under `logs`, how many MB each app has sent today.
+
 ---
 
 ## Trying the prompt
@@ -222,6 +269,7 @@ Tune `SYSTEM_PROMPT`, `WORLD`, `BACKSTORY` and `KINDS` in `src/countess.js` unti
 | 502 with `ElevenLabs 404` or `voice_not_found` | Wrong `VOICE_ID`. |
 | 502 with `Claude 401` / `Claude 404` | Wrong Anthropic key, or a model name your account cannot use. Check `CLAUDE_MODEL`. |
 | 429 `slow down` | Per-IP rate limit; wait a minute. |
+| Bromsfri says the quota is used up | HeiGIT's daily quota on `ORS_API_KEY` is spent for everybody; it resets the next day. A 500 with `ORS_API_KEY missing` means the secret is not set. |
 | svengelska or italiano says the daily budget is used up | The app's budget in `src/apps.js` was reached; `/health` shows the spend under `apps`. It opens again at midnight UTC. Raise `dailyUsd` and deploy. |
 | svengelska or italiano gets 400 `model not allowed` or `field not allowed here` | The app asks for something outside its entry in `src/apps.js`. Add the model or raise `maxTokens` there and deploy. |
 | 429 `daily limit reached` | `DAILY_LIVE_LIMIT` was hit; she falls back to ready-made lines until tomorrow (UTC). |
@@ -244,6 +292,7 @@ npm test                      # all Worker tests (no keys needed; APIs are faked
    ```
    ANTHROPIC_API_KEY=sk-ant-...
    ELEVENLABS_API_KEY=...
+   ORS_API_KEY=...
    VOICE_ID=...
    ALLOW_LOCALHOST=true
    ```
@@ -251,7 +300,7 @@ npm test                      # all Worker tests (no keys needed; APIs are faked
 2. Run `npx wrangler dev`.
 3. For The Driver, serve the-driver locally and open `http://localhost:8080/?voice=http://localhost:8787`.
 
-The local Worker uses a local R2 and the real APIs. `ANTHROPIC_URL`, `ELEVENLABS_URL`, `GEMINI_URL` and `OVERPASS_URL` can point it at fakes.
+The local Worker uses a local R2 and the real APIs. `ANTHROPIC_URL`, `ELEVENLABS_URL`, `GEMINI_URL`, `ORS_URL` and `OVERPASS_URL` can point it at fakes.
 
 
 **Files**
@@ -262,6 +311,8 @@ The local Worker uses a local R2 and the real APIs. `ANTHROPIC_URL`, `ELEVENLABS
 | `src/countess.js` | persona, world, backstory, prompt building and output cleanup |
 | `src/limits.js` | speed limits: Overpass query, `maxspeed` parsing, compact tiles, R2 cache |
 | `src/proxy.js` | pass-through routes for svengelska and italiano: checks, forwarding, speech cache, daily budget |
-| `src/apps.js` | which apps may use the pass-through, with their models and budgets |
+| `src/apps.js` | which apps may use the pass-through, with their models and budgets, and which may send logs |
+| `src/ors.js` | OpenRouteService routes and address search for Bromsfri, with the Worker's key |
+| `src/logs.js` | drive logs a user sends on purpose: store, list and delete, guarded by the user's key |
 | `src/lines.js` | ready-made lines |
 | `scripts/try-prompts.mjs` | try the prompt against the real APIs |

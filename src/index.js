@@ -7,6 +7,7 @@
 //   GET  /limits?tile=I_J                            speed limits for one ~1 km map tile (JSON)
 //   GET  /health                                     configuration check, no secrets
 //   POST/GET /ors/<app>/…                            OpenRouteService routes and search with the Worker's key (ors.js)
+//   PUT/GET/DELETE /logs/<app>/<anonId>[/<logId>]     drive logs a user sends on purpose (logs.js)
 //
 // Plus pass-through routes for the sibling apps, which keep their own prompts
 // and only borrow the keys: /claude/<app>/…, /tts/<app>/…, /gemini/<app>/…
@@ -18,8 +19,9 @@ import { LINES, BANK_KINDS, pickLine } from './lines.js';
 import { LIVE_KINDS, buildRequest, cleanLine } from './countess.js';
 import { parseTile, getTile } from './limits.js';
 import { proxyRoute, proxy, spentToday, uploadedToday } from './proxy.js';
-import { APPS } from './apps.js';
+import { APPS, LOG_APPS } from './apps.js';
 import { orsRoute, ors } from './ors.js';
+import { logsRoute, logs, uploadedLogsToday } from './logs.js';
 
 const DEFAULTS = {
   ANTHROPIC_URL: 'https://api.anthropic.com',
@@ -54,6 +56,11 @@ export default {
       if (!cors) return json({ error: 'origin not allowed' }, 403);
       return ors(orsPath, request, url, env, cors);
     }
+    const logRoute = logsRoute(url.pathname);
+    if (logRoute) {
+      if (!cors) return json({ error: 'origin not allowed' }, 403);
+      return logs(logRoute, request, url, env, cors).catch(e => json({ error: e.message || 'failed' }, 500, cors));
+    }
     try {
       if (url.pathname === '/health' && request.method === 'GET') {
         return json({
@@ -69,6 +76,8 @@ export default {
           proxyRateLimit: !!env.AI_LIMIT && !!env.TTS_LIMIT,
           orsRateLimit: !!env.ORS_LIMIT,
           apps: await appSpend(env),
+          logRateLimit: !!env.LOG_LIMIT,
+          logs: await logBytes(env),
           claudeModel: cfg(env, 'CLAUDE_MODEL'),
           ttsModel: cfg(env, 'TTS_MODEL'),
           originAllowed: !!cors,
@@ -139,7 +148,7 @@ function corsHeaders(origin, env) {
   if (!allowed.includes(origin) && !local) return null;
   return {
     'Access-Control-Allow-Origin': origin,
-    'Access-Control-Allow-Methods': 'GET, POST, PUT, OPTIONS',
+    'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type',
     'Access-Control-Expose-Headers': 'X-Line, X-Line-Id, X-Source, X-Clip-Model, X-Should-Retry, Retry-After, Request-Id',
     'Access-Control-Max-Age': '86400',
@@ -156,6 +165,15 @@ async function appSpend(env) {
       dailyUsd: app.dailyUsd,
       uploadedMb: env.VOICE_CACHE ? Math.round((await uploadedToday(env, name)) / 1e4) / 100 : null,
     };
+  }
+  return out;
+}
+
+/** Megabytes of drive logs each app has sent today. */
+async function logBytes(env) {
+  const out = {};
+  for (const name of Object.keys(LOG_APPS)) {
+    out[name] = { uploadedMb: env.VOICE_CACHE ? Math.round((await uploadedLogsToday(env, name)) / 1e4) / 100 : null };
   }
   return out;
 }
