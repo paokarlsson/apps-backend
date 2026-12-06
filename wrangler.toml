@@ -1,0 +1,63 @@
+# The Worker behind The Driver, svengelska and italiano. See README.md.
+# The name is kept from when it lived in the-driver: the address, the secrets, the R2
+# bucket and the rate limits belong to it. A deploy replaces the whole Worker.
+name = "the-driver-voice"
+main = "src/index.js"
+compatibility_date = "2026-11-01"
+
+# Audio cache. Create it once with:  npx wrangler r2 bucket create the-driver-voice-cache
+[[r2_buckets]]
+binding = "VOICE_CACHE"
+bucket_name = "the-driver-voice-cache"
+
+# Per-IP rate limits (period must be 10 or 60 seconds).
+# namespace_id is any number you choose, unique within your Cloudflare account.
+[[ratelimits]]
+name = "LIVE_LIMIT"
+namespace_id = "7301"
+simple = { limit = 6, period = 60 }
+
+[[ratelimits]]
+name = "BANK_LIMIT"
+namespace_id = "7302"
+simple = { limit = 40, period = 60 }
+
+[[ratelimits]]
+name = "LIMITS_LIMIT"
+namespace_id = "7303"
+simple = { limit = 30, period = 60 }
+
+# The pass-through routes for the sibling apps (src/proxy.js): Claude and
+# Gemini requests, and speech that is not already in the cache.
+[[ratelimits]]
+name = "AI_LIMIT"
+namespace_id = "7304"
+simple = { limit = 20, period = 60 }
+
+[[ratelimits]]
+name = "TTS_LIMIT"
+namespace_id = "7305"
+simple = { limit = 120, period = 60 }
+
+# Uploads from the apps (clips they already have, covers), per IP.
+[[ratelimits]]
+name = "UPLOAD_LIMIT"
+namespace_id = "7306"
+simple = { limit = 300, period = 60 }
+
+[vars]
+# Where the app is served from. Comma-separated, no trailing slash.
+ALLOWED_ORIGINS = "https://paokarlsson.github.io"
+# ElevenLabs voice ID for the Countess (from Voice Design or the Voice Library).
+VOICE_ID = "Ae8wPer48ByVS5igKWUZ"
+# Optional: other apps with their own voice, as JSON, e.g. {"bromsfri": "abc123"}
+# VOICES = "{}"
+CLAUDE_MODEL = "claude-sonnet-5-5"
+TTS_MODEL = "eleven_v4"
+# Max live (Claude-written) lines per day across all users. Bank lines are not counted.
+DAILY_LIVE_LIMIT = "300"
+# Secrets (never put them here):
+#   npx wrangler secret put ANTHROPIC_API_KEY
+#   npx wrangler secret put ELEVENLABS_API_KEY
+#   npx wrangler secret put GEMINI_API_KEY      (only for italiano's covers)
+# The sibling apps' models and daily budgets are in src/apps.js.
