@@ -9,6 +9,8 @@
 //   PUT  /tts/<app>/v1/clips/<voice>?model_id=&output_format=   a clip read elsewhere, into that cache
 //   POST /gemini/<app>/v1beta/models/<model>:generateContent    Google
 //   PUT  /files/<app>/<kind>/<id>   and   GET the same           the app's own files (covers) in R2
+//   PUT  /files/<app>/<shared>/<id>, GET the same, GET /files/<app>/<shared>
+//                                                               texts and books any reader publishes, JSON
 //
 // Answers and errors keep each provider's own shape, so the apps' existing
 // handling of them works unchanged. The prompts stay in the apps: unlike
@@ -248,28 +250,125 @@ async function putClip(voice, { route, request, url, env, cors, fail, ip }) {
 
 const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp'];
 
-/** GET or PUT /files/<app>/<kind>/<id>: a cover, say. A new PUT replaces the old file. */
-async function files({ route, request, env, cors, app, fail, ip }) {
+/**
+ * GET or PUT /files/<app>/<kind>/<id>: a cover, or a text or book a reader publishes.
+ * Everything here is shared by all readers and written once: a PUT to an id that already
+ * exists keeps what is there and answers {stored: false}, so a double publish is no error
+ * and nobody can overwrite somebody else's work.
+ */
+async function files(call) {
+  const { route, request, env, cors, app, fail } = call;
+  const listing = /^\/([a-z]{1,20})$/.exec(route.rest);
+  if (listing) {
+    if (request.method !== 'GET' || !(listing[1] in (app.shared || {}))) return fail(404, 'not found');
+    return list(call, listing[1]);
+  }
   const m = /^\/([a-z]{1,20})\/([A-Za-z0-9_-]{1,80})$/.exec(route.rest);
-  if (!m || !(app.files || []).includes(m[1])) return fail(404, 'not found');
-  const key = `${route.app}/files/${m[1]}/${m[2]}`;
+  const kind = m?.[1];
+  const shared = kind in (app.shared || {});
+  if (!m || !(shared || (app.files || []).includes(kind))) return fail(404, 'not found');
+  const key = `${route.app}/files/${kind}/${m[2]}`;
 
   if (request.method === 'GET') {
     const obj = await env.VOICE_CACHE.get(key);
-    if (!obj) return fail(404, 'not found');
+    if (!obj || (shared && obj.customMetadata?.status !== 'published')) return fail(404, 'not found');
     return new Response(obj.body, { status: 200, headers: { 'Content-Type': obj.httpMetadata?.contentType || 'application/octet-stream', 'Cache-Control': 'no-cache', ...cors } });
   }
   if (request.method !== 'PUT') return fail(404, 'not found');
+  if (shared) return putShared(call, kind, m[2], key);
+
   const type = (request.headers.get('Content-Type') || '').split(';')[0].trim();
   if (!IMAGE_TYPES.includes(type)) return fail(415, `only ${IMAGE_TYPES.join(', ')}`);
+  if (await env.VOICE_CACHE.head(key)) return stored(cors, false);
   const bytes = await readUpload(request, UPLOAD_MAX_BYTES.file, fail);
   if (bytes instanceof Response) return bytes;
   if (imageType(bytes) !== type) return fail(415, 'the bytes are not the image the Content-Type says');
-  const stop = await uploadGate(env, route.app, bytes.byteLength, ip);
+  const stop = await uploadGate(env, route.app, bytes.byteLength, call.ip);
   if (stop) return fail(429, stop);
   await env.VOICE_CACHE.put(key, bytes, { httpMetadata: { contentType: type } });
   await addUploaded(env, route.app, bytes.byteLength);
   return stored(cors, true);
+}
+
+/** A text or a book, checked for the shape the app reads, stored with what the list shows. */
+async function putShared({ route, request, env, cors, app, fail, ip }, kind, id, key) {
+  const type = (request.headers.get('Content-Type') || '').split(';')[0].trim();
+  if (type !== 'application/json') return fail(415, 'only application/json');
+  const text = await readText(request, app.shared[kind]);
+  if (text === null) return fail(413, 'file too large');
+  const body = parse(text);
+  if (!body) return fail(400, 'bad json');
+  if (body.id !== id) return fail(400, 'the id in the file is not the id in the path');
+  const level = kind === 'books' ? body.own?.level : body.level;
+  const problem = (kind === 'books' ? bookProblem : textProblem)(body);
+  if (problem) return fail(400, problem);
+  if (await env.VOICE_CACHE.head(key)) return stored(cors, false);
+  const bytes = new TextEncoder().encode(text);
+  const stop = await uploadGate(env, route.app, bytes.byteLength, ip);
+  if (stop) return fail(429, stop);
+  await env.VOICE_CACHE.put(key, bytes, {
+    httpMetadata: { contentType: 'application/json' },
+    // What the list shows, without reading every file. R2 keeps about 2 KB of this, so the
+    // title is cut short; it is URI-encoded so that accents survive any transport.
+    customMetadata: {
+      level: String(level),
+      title: encodeURIComponent(body.title.slice(0, 120)),
+      createdAt: new Date().toISOString(),
+      status: app.review ? 'pending' : 'published',
+    },
+  });
+  await addUploaded(env, route.app, bytes.byteLength);
+  return stored(cors, true);
+}
+
+/** GET /files/<app>/<kind>: what is published, oldest first. */
+async function list({ route, env, cors }, kind) {
+  const items = [];
+  const prefix = `${route.app}/files/${kind}/`;
+  let cursor;
+  do {
+    const page = await env.VOICE_CACHE.list({ prefix, cursor, include: ['customMetadata'] });
+    for (const obj of page.objects) {
+      const meta = obj.customMetadata || {};
+      if (meta.status !== 'published') continue;
+      let title = '';
+      try { title = decodeURIComponent(meta.title || ''); } catch { /* left empty */ }
+      items.push({ id: obj.key.slice(prefix.length), level: Number(meta.level) || null, title, createdAt: meta.createdAt || '' });
+    }
+    cursor = page.truncated ? page.cursor : undefined;
+  } while (cursor);
+  items.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  return new Response(JSON.stringify({ items }), { status: 200, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-cache', ...cors } });
+}
+
+const isLevel = n => Number.isInteger(n) && n >= 1 && n <= 7;
+const isText = s => typeof s === 'string' && s.length > 0;
+
+/** Why a text cannot be published, or null. The same shape the app checks before it reads one. */
+export function textProblem(t, needLevel = true) {
+  if (!isText(t?.id) || !isText(t.title)) return 'id and title are required';
+  if (needLevel && !isLevel(t.level)) return 'level must be 1–7';
+  if (!Array.isArray(t.sentences) || !t.sentences.length || !t.sentences.every(s => typeof s?.it === 'string' && typeof s.sv === 'string')) return 'sentences must be {it, sv}';
+  if (!t.lexicon || typeof t.lexicon !== 'object' || Array.isArray(t.lexicon)) return 'lexicon is required';
+  if (!Array.isArray(t.question?.options) || !Number.isInteger(t.question.answer)) return 'question is required';
+  return null;
+}
+
+/** Why a book cannot be published, or null. */
+export function bookProblem(b) {
+  if (!isText(b?.id) || !isText(b.title)) return 'id and title are required';
+  if (!b.own || typeof b.own !== 'object' || !Array.isArray(b.own.plan)) return 'own.plan is required';
+  if (!isLevel(b.own.level)) return 'own.level must be 1–7';
+  if (!Array.isArray(b.names)) return 'names is required';
+  if (!Array.isArray(b.chapters) || !b.chapters.length) return 'chapters are required';
+  for (const c of b.chapters) {
+    if (!Number.isInteger(c?.n) || !Array.isArray(c.pages) || !Array.isArray(c.songs)) return 'each chapter needs n, pages and songs';
+    for (const page of c.pages) {
+      const problem = textProblem(page, false);
+      if (problem) return `a page: ${problem}`;
+    }
+  }
+  return null;
 }
 
 const stored = (cors, written) => new Response(JSON.stringify({ stored: written }), { status: written ? 201 : 200, headers: { 'Content-Type': 'application/json', ...cors } });

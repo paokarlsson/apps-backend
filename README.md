@@ -4,7 +4,7 @@ The server behind four small web apps: [The Driver](https://github.com/paokarlss
 
 - **The Driver:** writes the Countess's lines with Claude, speaks them with ElevenLabs and caches the audio in R2 (`/bank`, `/live`), and fetches speed limits from OpenStreetMap, cached per map tile (`/limits`).
 - **Bromsfri körning:** address search and car routes from OpenRouteService with the Worker's key (`/ors`), and drive logs that a user sends on purpose, for calibrating the app, which that user can list and delete (`/logs`).
-- **svengelska and italiano:** pass-through routes to Claude, ElevenLabs and Gemini, each app with its own ceilings and daily budget, a shared speech cache, and uploads of clips and covers the apps already have (`/claude/<app>`, `/tts/<app>`, `/gemini/<app>`, `/files/<app>`).
+- **svengelska and italiano:** pass-through routes to Claude, ElevenLabs and Gemini, each app with its own ceilings and daily budget, a shared speech cache, and uploads of clips and covers, and texts and books readers publish for each other (`/claude/<app>`, `/tts/<app>`, `/gemini/<app>`, `/files/<app>`).
 
 The Worker is still deployed under its old name, **`the-driver-voice`** (`name` in `wrangler.toml`). Its address, its secrets, its R2 bucket and its rate limits all belong to that name, so keeping it means the apps and Cloudflare need no change. Deploying from this repo replaces the whole Worker: everything it serves has to be here.
 
@@ -158,7 +158,8 @@ The two sibling apps keep their own prompts and build their requests exactly as 
 | `POST /tts/<app>/v1/text-to-speech/<voice>` | ElevenLabs | Cached in R2: the same words in the same voice are read once, for everybody. |
 | `POST /gemini/<app>/v1beta/models/<model>:generateContent` | Google | italiano's book covers. |
 | `PUT /tts/<app>/v1/clips/<voice>?model_id=&output_format=` | R2 | A clip the app already has (text in `X-Clip-Text`, URI-encoded) goes into the speech cache under the key a reading would get, so the next request for it is a free hit. Never replaces a clip that is there. |
-| `PUT` / `GET /files/<app>/<kind>/<id>` | R2 | The app's own files; only kinds listed in `apps.js` (italiano: `covers`). PNG, JPEG or WebP, checked against the bytes. A new PUT replaces the old file. |
+| `PUT` / `GET /files/<app>/<kind>/<id>` | R2 | The app's own files; only kinds listed in `apps.js` (italiano: `covers`). PNG, JPEG or WebP, checked against the bytes. Written once: a PUT to an id that exists keeps the old file and answers `{stored: false}`. |
+| `PUT` / `GET /files/<app>/<shared>/<id>`, `GET /files/<app>/<shared>` | R2 | Texts and books any reader publishes for everyone (italiano: `texts`, `books`, see `shared` in `apps.js`). JSON, checked for the shape the app reads, with a level 1–7. Written once, like covers. The list gives `{items: [{id, level, title, createdAt}]}`, oldest first, from each object's metadata. With `review: true` in `apps.js`, new ones are stored as `pending` and neither listed nor served — the place for moderation later. |
 
 This is a different kind of route from `/bank` and `/live`. There the prompt is written in the Worker, so the worst a stranger can get is one of her lines. Here the Worker forwards whatever a browser on an allowed origin sends, and `curl` can pretend to be that browser. What limits the damage is in `src/apps.js`:
 

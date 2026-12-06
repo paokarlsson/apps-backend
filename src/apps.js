@@ -14,6 +14,8 @@ export const APPS = {
     dailyUsd: 2,
     imageModels: [],
     files: [],
+    shared: {},
+    review: false,
   },
   italiano: {
     models: ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'],
@@ -29,6 +31,11 @@ export const APPS = {
     ],
     // What it may store with PUT /files/italiano/<kind>/<id>: one cover per book.
     files: ['covers'],
+    // Texts and books any reader may publish for everyone (JSON, largest size in bytes).
+    // Written once, listed with GET /files/italiano/<kind>.
+    shared: { texts: 256 * 1024, books: 2 * 1024 * 1024 },
+    // True: what is published waits for review before it is listed. False: listed at once.
+    review: false,
   },
 };
 

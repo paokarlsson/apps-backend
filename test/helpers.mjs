@@ -12,6 +12,7 @@ export class FakeR2 {
       text: async () => new TextDecoder().decode(bytes()),
       get body() { return new Response(bytes()).body; },
       httpMetadata: this.meta?.get(key),
+      customMetadata: this.custom?.get(key),
     };
   }
   async head(key) { return this.store.has(key) ? { key } : null; }
