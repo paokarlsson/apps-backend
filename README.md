@@ -1,8 +1,9 @@
 # apps-backend
 
-The server behind three small web apps: [The Driver](https://github.com/paokarlsson/the-driver), [svengelska](https://github.com/paokarlsson/svengelska) and [italiano](https://github.com/paokarlsson/italiano). It is one Cloudflare Worker that holds the API keys, so none of the apps carries a key or asks anyone for one.
+The server behind four small web apps: [The Driver](https://github.com/paokarlsson/the-driver), [svengelska](https://github.com/paokarlsson/svengelska), [italiano](https://github.com/paokarlsson/italiano) and [Bromsfri körning](https://github.com/paokarlsson/ecodriving). It is one Cloudflare Worker that holds the API keys, so none of the apps carries a key or asks anyone for one.
 
 - **The Driver:** writes the Countess's lines with Claude, speaks them with ElevenLabs and caches the audio in R2 (`/bank`, `/live`), and fetches speed limits from OpenStreetMap, cached per map tile (`/limits`).
+- **Bromsfri körning:** receives drive logs that a user sends on purpose, for calibrating the app, and lets that user list and delete them (`/logs`).
 - **svengelska and italiano:** pass-through routes to Claude, ElevenLabs and Gemini, each app with its own ceilings and daily budget, a shared speech cache, and uploads of clips and covers the apps already have (`/claude/<app>`, `/tts/<app>`, `/gemini/<app>`, `/files/<app>`).
 
 The Worker is still deployed under its old name, **`the-driver-voice`** (`name` in `wrangler.toml`). Its address, its secrets, its R2 bucket and its rate limits all belong to that name, so keeping it means the apps and Cloudflare need no change. Deploying from this repo replaces the whole Worker: everything it serves has to be here.
@@ -16,6 +17,7 @@ It used to live in the `worker/` folder of the-driver; it moved here so that the
 1. [Setup (Cloudflare, step by step)](#setup-cloudflare-step-by-step)
 2. [Pointing the apps at it](#pointing-the-apps-at-it)
 3. [Lending the keys to svengelska and italiano](#lending-the-keys-to-svengelska-and-italiano)
+4. [Drive logs from Bromsfri](#drive-logs-from-bromsfri)
 4. [Trying the prompt](#trying-the-prompt)
 5. [Costs and limits](#costs-and-limits)
 6. [Troubleshooting](#troubleshooting)
@@ -174,6 +176,25 @@ To change a budget or the allowed models, edit `src/apps.js` and deploy. The app
 
 ---
 
+## Drive logs from Bromsfri
+
+Bromsfri körning has two buttons under each drive log, *Skicka med GPS* and *Skicka utan GPS*. Nothing is sent without one of them being pressed, and the logs are only for calibrating the app (`src/logs.js`).
+
+| Route | What it does |
+|---|---|
+| `PUT /logs/<app>/<anonId>/<logId>?gps=1\|0` | Stores one log, JSON or gzipped JSON, in R2 as `logs/<app>/<anonId>/<logId>.<gps\|nogps>.json[.gz]`. Sending the same log and variant again replaces it. |
+| `GET /logs/<app>/<anonId>` | Lists what is stored for the ID (the app's *Hämta en kopia av det jag delat*). |
+| `DELETE /logs/<app>/<anonId>` | Removes all of it (the app's *Ta bort allt jag har delat*). |
+
+- **The key:** every request carries `X-Delete-Key`, a random secret the phone makes for each anonymous ID. The first log for an ID stores a SHA-256 hash of it, and after that only the same key may add to, list or delete that ID's logs. The key itself is never stored.
+- **Without GPS** the app has already removed coordinates, heading, destination, road names, the compass and the map data before sending. Speed, altitude, sensors and OBD remain.
+- **Limits** (`LOG_APPS` in `src/apps.js`): 40 MB per log, 1 GB per app per day, and 10 requests a minute per IP (`LOG_LIMIT`). An hour's log with all raw data is a few MB gzipped. The R2 free tier is 10 GB in all, shared with the speech cache.
+- **Only listed apps** can send logs; anything else gets 404.
+- **Getting the logs:** in the Cloudflare dashboard (R2 → the bucket → `logs/`), or `npx wrangler r2 object get the-driver-voice-cache/logs/bromsfri/<anonId>/<file> --remote --file <file>`. A `.gz` file is unpacked with `gunzip`.
+- **How long they are kept:** until the user deletes them, unless the bucket has a lifecycle rule. To delete them automatically after, for example, a year: `npx wrangler r2 bucket lifecycle add the-driver-voice-cache logs-expiry logs/ --expire-days 365`.
+
+`/health` shows `logRateLimit` and, under `logs`, how many MB each app has sent today.
+
 ---
 
 ## Trying the prompt
@@ -262,6 +283,7 @@ The local Worker uses a local R2 and the real APIs. `ANTHROPIC_URL`, `ELEVENLABS
 | `src/countess.js` | persona, world, backstory, prompt building and output cleanup |
 | `src/limits.js` | speed limits: Overpass query, `maxspeed` parsing, compact tiles, R2 cache |
 | `src/proxy.js` | pass-through routes for svengelska and italiano: checks, forwarding, speech cache, daily budget |
-| `src/apps.js` | which apps may use the pass-through, with their models and budgets |
+| `src/apps.js` | which apps may use the pass-through, with their models and budgets, and which may send logs |
+| `src/logs.js` | drive logs a user sends on purpose: store, list and delete, guarded by the user's key |
 | `src/lines.js` | ready-made lines |
 | `scripts/try-prompts.mjs` | try the prompt against the real APIs |
