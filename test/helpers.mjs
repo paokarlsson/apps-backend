@@ -19,6 +19,22 @@ export class FakeR2 {
     this.puts++;
     this.store.set(key, v);
     (this.meta ??= new Map()).set(key, opts.httpMetadata);
+    (this.custom ??= new Map()).set(key, opts.customMetadata);
+  }
+  async list({ prefix = '', cursor, limit = 2 } = {}) {
+    // A small page size, so that callers have to follow the cursor.
+    const keys = [...this.store.keys()].filter(k => k.startsWith(prefix)).sort();
+    const start = cursor ? Number(cursor) : 0;
+    const page = keys.slice(start, start + limit);
+    const size = k => { const v = this.store.get(k); return typeof v === 'string' ? v.length : v.byteLength; };
+    return {
+      objects: page.map(key => ({ key, size: size(key), customMetadata: this.custom?.get(key) })),
+      truncated: start + limit < keys.length,
+      cursor: String(start + limit),
+    };
+  }
+  async delete(keys) {
+    for (const k of [].concat(keys)) this.store.delete(k);
   }
 }
 

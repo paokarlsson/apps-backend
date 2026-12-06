@@ -45,6 +45,19 @@ name = "UPLOAD_LIMIT"
 namespace_id = "7306"
 simple = { limit = 300, period = 60 }
 
+# OpenRouteService routes and address search for Bromsfri (src/ors.js), per IP.
+# Address search runs while the user types, so it needs some room.
+[[ratelimits]]
+name = "ORS_LIMIT"
+namespace_id = "7308"
+simple = { limit = 60, period = 60 }
+
+# Drive logs that users send for calibration (src/logs.js), per IP.
+[[ratelimits]]
+name = "LOG_LIMIT"
+namespace_id = "7307"
+simple = { limit = 10, period = 60 }
+
 [vars]
 # Where the app is served from. Comma-separated, no trailing slash.
 ALLOWED_ORIGINS = "https://paokarlsson.github.io"
@@ -60,4 +73,5 @@ DAILY_LIVE_LIMIT = "300"
 #   npx wrangler secret put ANTHROPIC_API_KEY
 #   npx wrangler secret put ELEVENLABS_API_KEY
 #   npx wrangler secret put GEMINI_API_KEY      (only for italiano's covers)
+#   npx wrangler secret put ORS_API_KEY         (OpenRouteService, for Bromsfri)
 # The sibling apps' models and daily budgets are in src/apps.js.
