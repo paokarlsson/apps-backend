@@ -8,6 +8,12 @@ Two things the Worker needs before italiano and cantabile are opened to more peo
    logging in, and it is listed for everybody at once. Before a wider audience there has to be
    a way to approve, report and remove what is published.
 
+**Status:** sections 1–3 are implemented on this branch (`src/music.js`, `src/moderation.js`,
+the per-visitor share in `src/proxy.js`, `scripts/review.mjs`, tests in `test/music.test.mjs` and
+`test/moderation.test.mjs`). Turnstile (section 3) is left out until scripts show up in the
+spend. What is left is deploying it, with the secrets `ADMIN_TOKEN` and `IP_SALT`, and the
+account checks in section 4.
+
 The companion plans are `docs/plan-allmanheten.md` in italiano and `plan-allmanheten.md` in
 cantabile. The order across the three repos is at the end.
 

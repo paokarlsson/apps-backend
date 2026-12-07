@@ -1,10 +1,11 @@
 # apps-backend
 
-The server behind four small web apps: [The Driver](https://github.com/paokarlsson/the-driver), [svengelska](https://github.com/paokarlsson/svengelska), [italiano](https://github.com/paokarlsson/italiano) and [Bromsfri körning](https://github.com/paokarlsson/ecodriving). It is one Cloudflare Worker that holds the API keys, so none of the apps carries a key or asks anyone for one.
+The server behind five small web apps: [The Driver](https://github.com/paokarlsson/the-driver), [svengelska](https://github.com/paokarlsson/svengelska), [italiano](https://github.com/paokarlsson/italiano), [cantabile](https://github.com/paokarlsson/cantabile) and [Bromsfri körning](https://github.com/paokarlsson/ecodriving). It is one Cloudflare Worker that holds the API keys, so none of the apps carries a key or asks anyone for one.
 
 - **The Driver:** writes the Countess's lines with Claude, speaks them with ElevenLabs and caches the audio in R2 (`/bank`, `/live`), and fetches speed limits from OpenStreetMap, cached per map tile (`/limits`).
 - **Bromsfri körning:** address search and car routes from OpenRouteService with the Worker's key (`/ors`), and drive logs that a user sends on purpose, for calibrating the app, which that user can list and delete (`/logs`).
-- **svengelska and italiano:** pass-through routes to Claude, ElevenLabs and Gemini, each app with its own ceilings and daily budget, a shared speech cache, and uploads of clips and covers, and texts and books readers publish for each other (`/claude/<app>`, `/tts/<app>`, `/gemini/<app>`, `/files/<app>`).
+- **svengelska and italiano:** pass-through routes to Claude, ElevenLabs and Gemini, each app with its own ceilings and daily budget, a shared speech cache, and uploads of clips and covers, and texts and books readers publish for each other (`/claude/<app>`, `/tts/<app>`, `/gemini/<app>`, `/files/<app>`). What readers publish waits for the owner's review (`/admin/<app>`).
+- **cantabile:** the songs' own mp3 files from R2, one song at a time, with seeking (`/music/<app>`).
 
 The Worker is still deployed under its old name, **`the-driver-voice`** (`name` in `wrangler.toml`). Its address, its secrets, its R2 bucket and its rate limits all belong to that name, so keeping it means the apps and Cloudflare need no change. Deploying from this repo replaces the whole Worker: everything it serves has to be here.
 
@@ -17,12 +18,14 @@ It used to live in the `worker/` folder of the-driver; it moved here so that the
 1. [Setup (Cloudflare, step by step)](#setup-cloudflare-step-by-step)
 2. [Pointing the apps at it](#pointing-the-apps-at-it)
 3. [Lending the keys to svengelska and italiano](#lending-the-keys-to-svengelska-and-italiano)
-4. [Routes and address search for Bromsfri](#routes-and-address-search-for-bromsfri)
-5. [Drive logs from Bromsfri](#drive-logs-from-bromsfri)
-6. [Trying the prompt](#trying-the-prompt)
-7. [Costs and limits](#costs-and-limits)
-8. [Troubleshooting](#troubleshooting)
-9. [Development](#development)
+4. [Review and reports](#review-and-reports)
+5. [Music for cantabile](#music-for-cantabile)
+6. [Routes and address search for Bromsfri](#routes-and-address-search-for-bromsfri)
+7. [Drive logs from Bromsfri](#drive-logs-from-bromsfri)
+8. [Trying the prompt](#trying-the-prompt)
+9. [Costs and limits](#costs-and-limits)
+10. [Troubleshooting](#troubleshooting)
+11. [Development](#development)
 
 ---
 
@@ -159,24 +162,86 @@ The two sibling apps keep their own prompts and build their requests exactly as 
 | `POST /gemini/<app>/v1beta/models/<model>:generateContent` | Google | italiano's book covers. |
 | `PUT /tts/<app>/v1/clips/<voice>?model_id=&output_format=` | R2 | A clip the app already has (text in `X-Clip-Text`, URI-encoded) goes into the speech cache under the key a reading would get, so the next request for it is a free hit. Never replaces a clip that is there. |
 | `PUT` / `GET /files/<app>/<kind>/<id>` | R2 | The app's own files; only kinds listed in `apps.js` (italiano: `covers`). PNG, JPEG or WebP, checked against the bytes. Written once: a PUT to an id that exists keeps the old file and answers `{stored: false}`. |
-| `PUT` / `GET /files/<app>/<shared>/<id>`, `GET /files/<app>/<shared>` | R2 | Texts and books any reader publishes for everyone (italiano: `texts`, `books`, see `shared` in `apps.js`). JSON, checked for the shape the app reads, with a level 1–7. Written once, like covers. The list gives `{items: [{id, level, title, createdAt}]}`, oldest first, from each object's metadata. With `review: true` in `apps.js`, new ones are stored as `pending` and neither listed nor served — the place for moderation later. |
+| `PUT` / `GET /files/<app>/<shared>/<id>`, `GET /files/<app>/<shared>` | R2 | Texts and books any reader publishes for everyone (italiano: `texts`, `books`, see `shared` in `apps.js`). JSON, checked for the shape the app reads, with a level 1–7. Written once, like covers. The list gives `{items: [{id, level, title, createdAt}], removed: [id]}`, oldest first, from each object's metadata; `removed` names what the owner has taken down, so the app can delete its copies. With `review: true` in `apps.js` (italiano has it), new ones are stored as `pending` and neither listed nor served until approved; see [Review and reports](#review-and-reports). |
+| `POST /files/<app>/report/<shared>/<id>` | R2 | A reader reports something published, with `{"reason": "…"}` (kept, cut to 500 characters). See [Review and reports](#review-and-reports). |
 
 This is a different kind of route from `/bank` and `/live`. There the prompt is written in the Worker, so the worst a stranger can get is one of her lines. Here the Worker forwards whatever a browser on an allowed origin sends, and `curl` can pretend to be that browser. What limits the damage is in `src/apps.js`:
 
 - **Only listed apps**, each with the models it actually uses and the largest answer it asks for. Tools, fast mode and other fields that cost extra are refused.
 - **A daily budget per app, in dollars:** $2 for svengelska and $4 for italiano. Claude is counted from the token usage in each answer, speech per character, images at a flat rate. When it is used up the app gets 429 until midnight UTC and says so on screen.
+- **A share per visitor:** with `dailyUsdPerIp` (italiano: $0.50), each visitor may spend at most that much of the app's budget a day, so one reader or one script cannot close the app for everybody. The answer is the same 429 `budget_error`, with a message that says it is the visitor's share. The IP is never stored: the spend is booked under a hash of the date, the secret `IP_SALT` and the IP, which changes every day.
 - **Per-IP rate limits:** 20 Claude or image requests and 120 new speech clips a minute, and 300 uploads a minute.
 - **Uploads** are mp3 up to 4 MB or images up to 6 MB, and at most 300 MB per app per day. A speech request may carry only `text`, `model_id` and `language_code`, so a cached or uploaded clip always fits the request that finds it.
 
 To turn it on:
 
-1. Gemini needs one more secret, and only if italiano should draw covers: `npx wrangler secret put GEMINI_API_KEY`.
+1. Gemini needs one more secret, and only if italiano should draw covers: `npx wrangler secret put GEMINI_API_KEY`. The per-visitor share needs `npx wrangler secret put IP_SALT` (any long random string, for example from `openssl rand -hex 32`); without it the hash is still made, but anyone with the date could test an IP against it.
 2. `npx wrangler deploy`.
 3. `curl -s -H "Origin: $ORIGIN" $URL/health` now also shows `geminiKey`, `proxyRateLimit`, and under `apps` what each app has spent and uploaded today.
 
 To change a budget or the allowed models, edit `src/apps.js` and deploy. The apps have no keys of their own any more: everything goes through the Worker.
 
 ---
+
+## Review and reports
+
+Anyone can publish a text or a book in italiano without logging in, so what is published waits for the owner (`review: true` in `apps.js`), readers can report what they see, and the owner can take it down again (`src/moderation.js`).
+
+| Route | Who | What |
+|---|---|---|
+| `GET /admin/<app>/<kind>[?status=pending\|published\|removed]` | owner | Everything of a kind, with status, level, title, date and how many reports. |
+| `GET /admin/<app>/<kind>/<id>` | owner | One item, whatever its status (`X-Status` says which). |
+| `POST /admin/<app>/<kind>/<id>/approve` | owner | Pending → published: listed and served to everybody. |
+| `POST /admin/<app>/<kind>/<id>/remove` | owner | Taken down for good. A text or book stays as an empty object with status `removed`, so its id can never be published again, and the public list names it under `removed`. A book's cover goes with it. A cover alone (`covers`) is deleted, so that the app draws a new one. |
+| `POST /files/<app>/report/<kind>/<id>` | readers | A report on something published. At most 5 a minute per IP (`REPORT_LIMIT`). The reason is kept, the IP is not. With `autoHideReports` (italiano: 3), an item with that many reports goes back to pending until the owner has looked at it. |
+
+The admin routes want `Authorization: Bearer <ADMIN_TOKEN>` and answer 404 without it. Set it once:
+
+```sh
+openssl rand -hex 32                      # copy the output
+npx wrangler secret put ADMIN_TOKEN       # paste it
+```
+
+Then review from a terminal with `scripts/review.mjs`:
+
+```sh
+export WORKER_URL=https://the-driver-voice.<your-subdomain>.workers.dev
+export ADMIN_TOKEN=…                      # the same value
+
+node scripts/review.mjs                   # what waits: texts and books
+node scripts/review.mjs show texts <id>   # read it
+node scripts/review.mjs approve texts <id>
+node scripts/review.mjs remove books <id>
+node scripts/review.mjs list texts all    # pending, published, removed or all
+```
+
+`/health` shows `adminToken: true` once the secret is set.
+
+## Music for cantabile
+
+Cantabile plays the songs' own mp3 files instead of Spotify (`src/music.js`):
+
+```
+GET  /music/<app>/<song-id>-<hash8>.mp3     the song; Range requests give 206
+HEAD /music/<app>/<song-id>-<hash8>.mp3     its size
+```
+
+- **Only listed apps** (`MUSIC_APPS` in `apps.js`, now `cantabile`).
+- **Read only.** The files are uploaded by the owner with Wrangler from cantabile's rig (`python3 bibliotek.py ladda-upp`), never through the Worker. They land under `cantabile/music/` in the same bucket.
+- **Named by content.** `<hash8>` is the start of the file's SHA-256, so a song that is made again gets a new name, and every answer can be cached for a year (`immutable`).
+- **Seeking.** One byte range per request (`bytes=a-b`, `bytes=a-`, `bytes=-n`) gives `206` with `Content-Range`; a range past the end gives `416`. Without this, seeking breaks and Safari on iPhone often will not play at all.
+- **No Origin needed.** A plain `<audio src>` sends none, so this route is open to requests without one, at most 120 a minute per IP (`MUSIC_LIMIT`). A request from another site (an `Origin` not in `ALLOWED_ORIGINS`) gets 403. Anybody can still download a song with `curl`; these are the owner's own recordings.
+- **Cost:** R2 has no egress fees. Fifty songs of 3–5 MB take about 250 MB of the free 10 GB.
+
+To upload by hand:
+
+```sh
+npx wrangler r2 object put the-driver-voice-cache/cantabile/music/casa-0a1b2c3d.mp3 \
+  --file casa.mp3 --content-type audio/mpeg --remote
+curl -sI https://the-driver-voice.<your-subdomain>.workers.dev/music/cantabile/casa-0a1b2c3d.mp3
+```
+
+`/health` shows how many songs each app has under `music`.
 
 ## Routes and address search for Bromsfri
 
@@ -255,7 +320,7 @@ Tune `SYSTEM_PROMPT`, `WORLD`, `BACKSTORY` and `KINDS` in `src/countess.js` unti
 - **Origin check:** the Worker only answers browsers on `ALLOWED_ORIGINS`.
 - **Rate limit:** each IP gets at most 6 live lines a minute.
 - **`DAILY_LIVE_LIMIT`:** caps Claude-written lines per day across everybody (default 300).
-- **Daily budgets for the sibling apps:** svengelska and italiano each have a dollar budget per day; see [Lending the keys](#lending-the-keys-to-svengelska-and-italiano).
+- **Daily budgets for the sibling apps:** svengelska and italiano each have a dollar budget per day, and italiano a share per visitor; see [Lending the keys](#lending-the-keys-to-svengelska-and-italiano).
 - **Spend limits:** set them in the Anthropic, ElevenLabs and Google consoles as a final backstop. With the sibling apps on the same keys, this matters more than before.
 
 ---

@@ -3,10 +3,12 @@
 
 export class FakeR2 {
   constructor() { this.store = new Map(); this.puts = 0; }
-  async get(key) {
+  async get(key, opts = {}) {
     if (!this.store.has(key)) return null;
     const v = this.store.get(key);
-    const bytes = () => (typeof v === 'string' ? new TextEncoder().encode(v) : new Uint8Array(v));
+    const all = () => (typeof v === 'string' ? new TextEncoder().encode(v) : new Uint8Array(v instanceof ArrayBuffer ? v : v.buffer ? v.buffer.slice(v.byteOffset, v.byteOffset + v.byteLength) : v));
+    const r = opts.range;
+    const bytes = () => (r ? all().slice(r.offset, r.offset + r.length) : all());
     return {
       arrayBuffer: async () => bytes().slice().buffer,
       text: async () => new TextDecoder().decode(bytes()),
@@ -15,7 +17,11 @@ export class FakeR2 {
       customMetadata: this.custom?.get(key),
     };
   }
-  async head(key) { return this.store.has(key) ? { key } : null; }
+  async head(key) {
+    if (!this.store.has(key)) return null;
+    const v = this.store.get(key);
+    return { key, size: typeof v === 'string' ? new TextEncoder().encode(v).byteLength : v.byteLength, httpEtag: `"etag-${key.length}"`, customMetadata: this.custom?.get(key) };
+  }
   async put(key, v, opts = {}) {
     this.puts++;
     this.store.set(key, v);
