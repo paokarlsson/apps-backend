@@ -11,12 +11,14 @@
 //   PUT  /files/<app>/<kind>/<id>   and   GET the same           the app's own files (covers) in R2
 //   PUT  /files/<app>/<shared>/<id>, GET the same, GET /files/<app>/<shared>
 //                                                               texts and books any reader publishes, JSON
+//   POST /files/<app>/report/<shared>/<id>                      a reader reports one (moderation.js)
 //
 // Answers and errors keep each provider's own shape, so the apps' existing
 // handling of them works unchanged. The prompts stay in the apps: unlike
 // /live, where the Countess's prompt is written here, these routes forward
 // whatever a browser on an allowed origin sends. The ceilings and the budget
 // are what limit the damage.
+import { report } from './moderation.js';
 import { APPS, CLAUDE_PRICES, UNKNOWN_CLAUDE_PRICE, TTS_USD_PER_1000_CHARS, IMAGE_USD, TTS_MAX_CHARS, UPLOAD_MAX_BYTES, UPLOAD_DAILY_BYTES } from './apps.js';
 
 const ROUTE = /^\/(claude|tts|gemini|files)\/([a-z0-9][a-z0-9-]{0,39})(\/.*)$/;
@@ -84,7 +86,7 @@ async function claude({ route, request, url, env, ctx, cors, app, fail, ip }) {
   const out = passHeaders(res, cors, ['content-type', 'request-id', 'retry-after']);
   if (!res.ok || !res.body) return new Response(res.body, { status: res.status, headers: out });
 
-  const book = usage => charge(env, route.app, claudeCost(usage, body.model));
+  const book = usage => charge(env, route.app, claudeCost(usage, body.model), ip);
   if ((res.headers.get('content-type') || '').includes('text/event-stream')) {
     const [toClient, toMeter] = res.body.tee();
     await later(ctx, streamUsage(toMeter).then(book).catch(() => undefined));
@@ -204,7 +206,7 @@ async function tts({ route, request, url, env, ctx, cors, app, fail, ip }) {
   if (audio.byteLength > 0) {
     await later(ctx, Promise.all([
       env.VOICE_CACHE.put(cacheKey, audio, { httpMetadata: { contentType: 'audio/mpeg' }, customMetadata: { text: body.text.slice(0, 500) } }),
-      charge(env, route.app, (body.text.length / 1000) * TTS_USD_PER_1000_CHARS),
+      charge(env, route.app, (body.text.length / 1000) * TTS_USD_PER_1000_CHARS, ip),
     ]));
   }
   return new Response(audio, { status: 200, headers: { ...out, 'X-Source': 'elevenlabs', 'X-Clip-Model': body.model_id } });
@@ -258,6 +260,8 @@ const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp'];
  */
 async function files(call) {
   const { route, request, env, cors, app, fail } = call;
+  const reported = /^\/report\/([a-z]{1,20})\/([A-Za-z0-9_-]{1,80})$/.exec(route.rest);
+  if (reported) return report(call, reported[1], reported[2]);
   const listing = /^\/([a-z]{1,20})$/.exec(route.rest);
   if (listing) {
     if (request.method !== 'GET' || !(listing[1] in (app.shared || {}))) return fail(404, 'not found');
@@ -302,7 +306,8 @@ async function putShared({ route, request, env, cors, app, fail, ip }, kind, id,
   const level = kind === 'books' ? body.own?.level : body.level;
   const problem = (kind === 'books' ? bookProblem : textProblem)(body);
   if (problem) return fail(400, problem);
-  if (await env.VOICE_CACHE.head(key)) return stored(cors, false);
+  const existing = await env.VOICE_CACHE.head(key);
+  if (existing) return stored(cors, false, existing.customMetadata?.status);
   const bytes = new TextEncoder().encode(text);
   const stop = await uploadGate(env, route.app, bytes.byteLength, ip);
   if (stop) return fail(429, stop);
@@ -318,18 +323,23 @@ async function putShared({ route, request, env, cors, app, fail, ip }, kind, id,
     },
   });
   await addUploaded(env, route.app, bytes.byteLength);
-  return stored(cors, true);
+  return stored(cors, true, app.review ? 'pending' : 'published');
 }
 
-/** GET /files/<app>/<kind>: what is published, oldest first. */
+/**
+ * GET /files/<app>/<kind>: what is published, oldest first, and under `removed` the ids the
+ * owner has taken down, so that the apps can delete their copies.
+ */
 async function list({ route, env, cors }, kind) {
   const items = [];
+  const removed = [];
   const prefix = `${route.app}/files/${kind}/`;
   let cursor;
   do {
     const page = await env.VOICE_CACHE.list({ prefix, cursor, include: ['customMetadata'] });
     for (const obj of page.objects) {
       const meta = obj.customMetadata || {};
+      if (meta.status === 'removed') removed.push(obj.key.slice(prefix.length));
       if (meta.status !== 'published') continue;
       let title = '';
       try { title = decodeURIComponent(meta.title || ''); } catch { /* left empty */ }
@@ -338,7 +348,7 @@ async function list({ route, env, cors }, kind) {
     cursor = page.truncated ? page.cursor : undefined;
   } while (cursor);
   items.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
-  return new Response(JSON.stringify({ items }), { status: 200, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-cache', ...cors } });
+  return new Response(JSON.stringify({ items, removed }), { status: 200, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-cache', ...cors } });
 }
 
 const isLevel = n => Number.isInteger(n) && n >= 1 && n <= 7;
@@ -371,7 +381,8 @@ export function bookProblem(b) {
   return null;
 }
 
-const stored = (cors, written) => new Response(JSON.stringify({ stored: written }), { status: written ? 201 : 200, headers: { 'Content-Type': 'application/json', ...cors } });
+/** {stored} for a write; for a shared text or book also its status, so the app can say whether it waits for review. */
+const stored = (cors, written, status) => new Response(JSON.stringify(status ? { stored: written, status } : { stored: written }), { status: written ? 201 : 200, headers: { 'Content-Type': 'application/json', ...cors } });
 
 async function readUpload(request, max, fail) {
   if (Number(request.headers.get('Content-Length') || 0) > max) return fail(413, 'file too large');
@@ -429,31 +440,64 @@ async function gemini({ route, request, env, ctx, cors, app, fail, ip }) {
     headers: { 'x-goog-api-key': env.GEMINI_API_KEY, 'Content-Type': 'application/json' },
     body: text,
   });
-  if (res.ok) await later(ctx, charge(env, route.app, IMAGE_USD));
+  if (res.ok) await later(ctx, charge(env, route.app, IMAGE_USD, ip));
   return new Response(res.body, { status: res.status, headers: passHeaders(res, cors, ['content-type']) });
 }
 
 // ---------- Budget ----------
 
-const spendKey = app => `_meta/spend/${app}/${new Date().toISOString().slice(0, 10)}`;
+const today = () => new Date().toISOString().slice(0, 10);
+const spendKey = app => `_meta/spend/${app}/${today()}`;
 
-/** Dollars booked for the app so far today (UTC). */
-export async function spentToday(env, app) {
-  const obj = await env.VOICE_CACHE.get(spendKey(app));
+/**
+ * Where one visitor's spend today is booked. The IP is never stored: it is hashed with the
+ * date and the secret IP_SALT, so the key changes every day and cannot be turned back into
+ * the address without the secret.
+ */
+async function ipSpendKey(env, app, ip) {
+  const hash = await sha256(`${today()}\n${env.IP_SALT || ''}\n${ip}`);
+  return `_meta/spend-ip/${app}/${today()}/${hash.slice(0, 20)}`;
+}
+
+async function readUsd(env, key) {
+  const obj = await env.VOICE_CACHE.get(key);
   return obj ? Number(await obj.text()) || 0 : 0;
 }
 
-/** Adds to today's spend. Approximate when several answers finish at once. */
-async function charge(env, app, usd) {
-  if (!(usd > 0)) return;
-  await env.VOICE_CACHE.put(spendKey(app), ((await spentToday(env, app)) + usd).toFixed(6));
+/** Dollars booked for the app so far today (UTC). */
+export async function spentToday(env, app) {
+  return readUsd(env, spendKey(app));
 }
 
-/** Why the request must wait, or null: the per-IP rate limit, then the app's daily budget. */
+/** Dollars booked for one visitor of the app so far today (UTC). */
+export async function spentTodayByIp(env, app, ip) {
+  return readUsd(env, await ipSpendKey(env, app, ip));
+}
+
+/**
+ * Adds to today's spend, for the app and, when the app has a share per visitor, for the
+ * visitor. Approximate when several answers finish at once.
+ */
+async function charge(env, app, usd, ip) {
+  if (!(usd > 0)) return;
+  await env.VOICE_CACHE.put(spendKey(app), ((await spentToday(env, app)) + usd).toFixed(6));
+  if (ip && APPS[app]?.dailyUsdPerIp > 0) {
+    const key = await ipSpendKey(env, app, ip);
+    await env.VOICE_CACHE.put(key, ((await readUsd(env, key)) + usd).toFixed(6));
+  }
+}
+
+/**
+ * Why the request must wait, or null: the per-IP rate limit, then the app's daily budget,
+ * then the visitor's share of it.
+ */
 async function gate(env, name, app, limiter, ip) {
   if (limiter && !(await limiter.limit({ key: ip })).success) return { kind: 'rate', message: 'slow down' };
   if ((await spentToday(env, name)) >= app.dailyUsd) {
     return { kind: BUDGET, message: 'the daily budget for this app is used up; it opens again at midnight UTC' };
+  }
+  if (app.dailyUsdPerIp > 0 && (await spentTodayByIp(env, name, ip)) >= app.dailyUsdPerIp) {
+    return { kind: BUDGET, message: 'your share of the daily budget for this app is used up; it opens again at midnight UTC' };
   }
   return null;
 }

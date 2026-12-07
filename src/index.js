@@ -8,6 +8,8 @@
 //   GET  /health                                     configuration check, no secrets
 //   POST/GET /ors/<app>/…                            OpenRouteService routes and search with the Worker's key (ors.js)
 //   PUT/GET/DELETE /logs/<app>/<anonId>[/<logId>]     drive logs a user sends on purpose (logs.js)
+//   GET/HEAD /music/<app>/<song>-<hash8>.mp3          cantabile's songs from R2, with Range (music.js)
+//   GET/POST /admin/<app>/…                           review of what readers publish, ADMIN_TOKEN (moderation.js)
 //
 // Plus pass-through routes for the sibling apps, which keep their own prompts
 // and only borrow the keys: /claude/<app>/…, /tts/<app>/…, /gemini/<app>/…
@@ -15,6 +17,8 @@
 //
 // Several apps can share one Worker and one bucket: audio is stored under
 // <app>/<voice>/<model>/<hash>.mp3.
+import { music, musicRoute, musicStock } from './music.js';
+import { admin, adminRoute } from './moderation.js';
 import { LINES, BANK_KINDS, pickLine } from './lines.js';
 import { LIVE_KINDS, buildRequest, cleanLine } from './countess.js';
 import { parseTile, getTile } from './limits.js';
@@ -46,6 +50,12 @@ export default {
       return new Response(null, { status: 204, headers: { ...cors, ...(asked ? { 'Access-Control-Allow-Headers': asked } : {}) } });
     }
     const url = new URL(request.url);
+    // Songs for <audio>, which sends no Origin: checked before the origin gate (music.js).
+    const song = musicRoute(url.pathname);
+    if (song) return music(song, request, env, cors, origin);
+    // The owner's review routes, behind ADMIN_TOKEN rather than an origin (moderation.js).
+    const adminPath = adminRoute(url.pathname);
+    if (adminPath) return admin(adminPath, request, url, env);
     const route = proxyRoute(url.pathname);
     if (route) {
       if (!cors) return json({ error: 'origin not allowed' }, 403);
@@ -76,6 +86,11 @@ export default {
           proxyRateLimit: !!env.AI_LIMIT && !!env.TTS_LIMIT,
           orsRateLimit: !!env.ORS_LIMIT,
           apps: await appSpend(env),
+          adminToken: !!env.ADMIN_TOKEN,
+          ipSalt: !!env.IP_SALT,
+          reportRateLimit: !!env.REPORT_LIMIT,
+          musicRateLimit: !!env.MUSIC_LIMIT,
+          music: await musicStock(env),
           logRateLimit: !!env.LOG_LIMIT,
           logs: await logBytes(env),
           claudeModel: cfg(env, 'CLAUDE_MODEL'),
@@ -149,8 +164,8 @@ function corsHeaders(origin, env) {
   return {
     'Access-Control-Allow-Origin': origin,
     'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type',
-    'Access-Control-Expose-Headers': 'X-Line, X-Line-Id, X-Source, X-Clip-Model, X-Should-Retry, Retry-After, Request-Id',
+    'Access-Control-Allow-Headers': 'Content-Type, Range',
+    'Access-Control-Expose-Headers': 'X-Line, X-Line-Id, X-Source, X-Clip-Model, X-Should-Retry, Retry-After, Request-Id, Content-Range, Content-Length, Accept-Ranges',
     'Access-Control-Max-Age': '86400',
     Vary: 'Origin',
   };
@@ -163,6 +178,8 @@ async function appSpend(env) {
     out[name] = {
       spentUsd: env.VOICE_CACHE ? Math.round((await spentToday(env, name)) * 100) / 100 : null,
       dailyUsd: app.dailyUsd,
+      ...(app.dailyUsdPerIp ? { dailyUsdPerIp: app.dailyUsdPerIp } : {}),
+      ...(app.review ? { review: true } : {}),
       uploadedMb: env.VOICE_CACHE ? Math.round((await uploadedToday(env, name)) / 1e4) / 100 : null,
     };
   }

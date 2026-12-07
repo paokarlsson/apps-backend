@@ -58,6 +58,19 @@ name = "LOG_LIMIT"
 namespace_id = "7307"
 simple = { limit = 10, period = 60 }
 
+# Songs for cantabile (src/music.js), per IP. One play is a handful of range
+# requests, and seeking adds more.
+[[ratelimits]]
+name = "MUSIC_LIMIT"
+namespace_id = "7309"
+simple = { limit = 120, period = 60 }
+
+# Readers reporting something published (src/moderation.js), per IP.
+[[ratelimits]]
+name = "REPORT_LIMIT"
+namespace_id = "7310"
+simple = { limit = 5, period = 60 }
+
 [vars]
 # Where the app is served from. Comma-separated, no trailing slash.
 ALLOWED_ORIGINS = "https://paokarlsson.github.io"
@@ -74,4 +87,6 @@ DAILY_LIVE_LIMIT = "300"
 #   npx wrangler secret put ELEVENLABS_API_KEY
 #   npx wrangler secret put GEMINI_API_KEY      (only for italiano's covers)
 #   npx wrangler secret put ORS_API_KEY         (OpenRouteService, for Bromsfri)
+#   npx wrangler secret put ADMIN_TOKEN         (review of what readers publish, scripts/review.mjs)
+#   npx wrangler secret put IP_SALT             (any long random string: hashes IPs for the per-visitor budget)
 # The sibling apps' models and daily budgets are in src/apps.js.

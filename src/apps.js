@@ -35,9 +35,20 @@ export const APPS = {
     // Written once, listed with GET /files/italiano/<kind>.
     shared: { texts: 256 * 1024, books: 2 * 1024 * 1024 },
     // True: what is published waits for review before it is listed. False: listed at once.
-    review: false,
+    // Approve or remove with scripts/review.mjs (see moderation.js).
+    review: true,
+    // An item that this many readers report goes back to pending until it has been looked at.
+    autoHideReports: 3,
+    // Each visitor's share of the daily budget, in dollars, so that one reader or one script
+    // cannot use up the day for everybody. Counted per IP, hashed (see proxy.js). A whole
+    // book on Sonnet is about a dollar, so this leaves room for one book and some texts.
+    dailyUsdPerIp: 1.5,
   },
 };
+
+// Apps whose own songs are served from R2 by GET /music/<app>/<file>.mp3 (music.js).
+// The files are uploaded with Wrangler, never through the Worker.
+export const MUSIC_APPS = ['cantabile'];
 
 // Dollars per million tokens (input, output): Anthropic's list prices.
 export const CLAUDE_PRICES = {

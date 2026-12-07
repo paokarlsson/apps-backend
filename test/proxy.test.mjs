@@ -359,9 +359,15 @@ const BOOK = (id, extra = {}) => ({
   chapters: [{ n: 1, pages: [TEXT('p1', { level: undefined })], songs: [] }],
   ...extra,
 });
+/** Runs a test with italiano's review switched on or off, and puts it back afterwards. */
+const withReview = (on, fn) => async () => {
+  const before = APPS.italiano.review;
+  APPS.italiano.review = on;
+  try { await fn(); } finally { APPS.italiano.review = before; }
+};
 const publish = (e, kind, id, body, headers = {}) => worker.fetch(send(`/files/italiano/${kind}/${id}`, { method: 'PUT', body, headers }), e);
 
-test('shared texts: anyone publishes, once; the list shows id, level and title', async () => {
+test('shared texts: anyone publishes, once; the list shows id, level and title', withReview(false, async () => {
   const e = env();
   assert.equal((await publish(e, 'texts', 'ai-1', TEXT('ai-1'))).status, 201);
   assert.equal((await publish(e, 'texts', 'ai-2', TEXT('ai-2', { level: 5, title: 'Perché è così?' }))).status, 201);
@@ -370,7 +376,7 @@ test('shared texts: anyone publishes, once; the list shows id, level and title',
   // The same id again is no error and changes nothing.
   const twice = await publish(e, 'texts', 'ai-1', TEXT('ai-1', { title: 'Altro' }));
   assert.equal(twice.status, 200);
-  assert.deepEqual(await twice.json(), { stored: false });
+  assert.deepEqual(await twice.json(), { stored: false, status: 'published' });
 
   const listed = await worker.fetch(send('/files/italiano/texts', { method: 'GET' }), e);
   assert.equal(listed.status, 200);
@@ -383,9 +389,9 @@ test('shared texts: anyone publishes, once; the list shows id, level and title',
   assert.equal(got.headers.get('Content-Type'), 'application/json');
   assert.equal((await got.json()).title, 'Perché è così?');
   assert.equal((await worker.fetch(send('/files/italiano/texts/missing', { method: 'GET' }), e)).status, 404);
-});
+}));
 
-test('shared texts and books: what the app cannot read is refused', async () => {
+test('shared texts and books: what the app cannot read is refused', withReview(false, async () => {
   const e = env();
   const status = (kind, id, body, headers) => publish(e, kind, id, body, headers).then(r => r.status);
   assert.equal(await status('texts', 'ai-1', TEXT('ai-2')), 400, 'the id must match the path');
@@ -405,20 +411,15 @@ test('shared texts and books: what the app cannot read is refused', async () => 
   assert.deepEqual(items.map(i => [i.id, i.level, i.title]), [['b-1', 3, 'La gita']]);
   assert.equal((await worker.fetch(send('/files/svengelska/texts', { method: 'GET' }), e)).status, 404);
   assert.equal((await worker.fetch(send('/files/italiano/texts', { method: 'PUT', body: {} }), e)).status, 404);
-});
+}));
 
-test('shared texts: with review on, what is published waits and is neither listed nor served', async () => {
+test('shared texts: with review on, what is published waits and is neither listed nor served', withReview(true, async () => {
   const e = env();
-  APPS.italiano.review = true;
-  try {
-    assert.equal((await publish(e, 'texts', 'ai-1', TEXT('ai-1'))).status, 201);
-  } finally {
-    APPS.italiano.review = false;
-  }
+  assert.equal((await publish(e, 'texts', 'ai-1', TEXT('ai-1'))).status, 201);
   const { items } = await (await worker.fetch(send('/files/italiano/texts', { method: 'GET' }), e)).json();
   assert.deepEqual(items, []);
   assert.equal((await worker.fetch(send('/files/italiano/texts/ai-1', { method: 'GET' }), e)).status, 404);
-});
+}));
 
 test('shared texts count against the upload allowance', async () => {
   const e = env({ UPLOAD_LIMIT: fakeLimiter(0) });
