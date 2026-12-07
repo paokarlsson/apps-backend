@@ -376,7 +376,7 @@ test('shared texts: anyone publishes, once; the list shows id, level and title',
   // The same id again is no error and changes nothing.
   const twice = await publish(e, 'texts', 'ai-1', TEXT('ai-1', { title: 'Altro' }));
   assert.equal(twice.status, 200);
-  assert.deepEqual(await twice.json(), { stored: false });
+  assert.deepEqual(await twice.json(), { stored: false, status: 'published' });
 
   const listed = await worker.fetch(send('/files/italiano/texts', { method: 'GET' }), e);
   assert.equal(listed.status, 200);

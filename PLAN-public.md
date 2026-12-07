@@ -183,7 +183,7 @@ What there is today:
 A handful of active readers, or one script, can use the day's budget for everybody.
 
 - **A per-IP daily budget for italiano.** Book the cost per IP as well as per app. Use
-  `dailyUsdPerIp` in `apps.js`, about 0.5, counted under `<app>/spend-ip/<date>/<ip-hash>`.
+  `dailyUsdPerIp` in `apps.js`, about 1.5, counted under `<app>/spend-ip/<date>/<ip-hash>`.
   Hash the IP with a daily salt so that no raw IP is stored. When it is used up, answer 429
   with the same `budget_error` kind, so italiano shows its existing message.
 - **Turnstile, optional.** A Cloudflare Turnstile token on the first Claude request of a

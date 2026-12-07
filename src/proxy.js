@@ -306,7 +306,8 @@ async function putShared({ route, request, env, cors, app, fail, ip }, kind, id,
   const level = kind === 'books' ? body.own?.level : body.level;
   const problem = (kind === 'books' ? bookProblem : textProblem)(body);
   if (problem) return fail(400, problem);
-  if (await env.VOICE_CACHE.head(key)) return stored(cors, false);
+  const existing = await env.VOICE_CACHE.head(key);
+  if (existing) return stored(cors, false, existing.customMetadata?.status);
   const bytes = new TextEncoder().encode(text);
   const stop = await uploadGate(env, route.app, bytes.byteLength, ip);
   if (stop) return fail(429, stop);
@@ -322,7 +323,7 @@ async function putShared({ route, request, env, cors, app, fail, ip }, kind, id,
     },
   });
   await addUploaded(env, route.app, bytes.byteLength);
-  return stored(cors, true);
+  return stored(cors, true, app.review ? 'pending' : 'published');
 }
 
 /**
@@ -380,7 +381,8 @@ export function bookProblem(b) {
   return null;
 }
 
-const stored = (cors, written) => new Response(JSON.stringify({ stored: written }), { status: written ? 201 : 200, headers: { 'Content-Type': 'application/json', ...cors } });
+/** {stored} for a write; for a shared text or book also its status, so the app can say whether it waits for review. */
+const stored = (cors, written, status) => new Response(JSON.stringify(status ? { stored: written, status } : { stored: written }), { status: written ? 201 : 200, headers: { 'Content-Type': 'application/json', ...cors } });
 
 async function readUpload(request, max, fail) {
   if (Number(request.headers.get('Content-Length') || 0) > max) return fail(413, 'file too large');

@@ -40,8 +40,9 @@ export const APPS = {
     // An item that this many readers report goes back to pending until it has been looked at.
     autoHideReports: 3,
     // Each visitor's share of the daily budget, in dollars, so that one reader or one script
-    // cannot use up the day for everybody. Counted per IP, hashed (see proxy.js).
-    dailyUsdPerIp: 0.5,
+    // cannot use up the day for everybody. Counted per IP, hashed (see proxy.js). A whole
+    // book on Sonnet is about a dollar, so this leaves room for one book and some texts.
+    dailyUsdPerIp: 1.5,
   },
 };
 

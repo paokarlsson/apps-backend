@@ -63,7 +63,9 @@ test('admin: without the token, or with a wrong one, the routes do not exist', a
 
 test('admin: pending, approved and listed; removed, gone, named under removed, never again', async () => {
   const e = env();
-  assert.equal((await publish(e, 'texts', 'ai-1', TEXT('ai-1'))).status, 201);
+  const sent = await publish(e, 'texts', 'ai-1', TEXT('ai-1'));
+  assert.equal(sent.status, 201);
+  assert.deepEqual(await sent.json(), { stored: true, status: 'pending' }, 'so the app can say it waits');
   assert.deepEqual((await listed(e)).items, []);
 
   const pending = await (await adminCall(e, '/admin/italiano/texts?status=pending')).json();
@@ -82,7 +84,7 @@ test('admin: pending, approved and listed; removed, gone, named under removed, n
   assert.deepEqual(after.removed, ['ai-1']);
   assert.equal((await call(e, '/files/italiano/texts/ai-1')).status, 404);
   const again = await publish(e, 'texts', 'ai-1', TEXT('ai-1'));
-  assert.deepEqual(await again.json(), { stored: false }, 'a removed id cannot be published again');
+  assert.deepEqual(await again.json(), { stored: false, status: 'removed' }, 'a removed id cannot be published again');
   assert.equal((await adminCall(e, '/admin/italiano/texts/ai-1/approve', 'POST')).status, 409);
   assert.equal((await adminCall(e, '/admin/italiano/texts/missing/approve', 'POST')).status, 404);
 });
@@ -144,16 +146,22 @@ test('the per-visitor budget: one visitor runs out, others go on; no IP is store
     const e = env({ IP_SALT: 'salt' });
     const ask = { model: 'claude-haiku-5-5', max_tokens: 100, messages: [{ role: 'user', content: 'Hej' }] };
     const one = ip => call(e, '/claude/italiano/v1/messages', { method: 'POST', body: ask, ip });
-    assert.equal((await one('203.0.113.7')).status, 200);
-    assert.equal((await one('203.0.113.7')).status, 200);
-    const stop = await one('203.0.113.7');
-    assert.equal(stop.status, 429, `$0.60 is past the share of $${APPS.italiano.dailyUsdPerIp}`);
+    const share = APPS.italiano.dailyUsdPerIp;
+    let answered = 0;
+    let stop;
+    for (let i = 0; i < 20 && !stop; i++) {
+      const res = await one('203.0.113.7');
+      if (res.status === 200) answered++;
+      else stop = res;
+    }
+    assert.equal(answered, Math.ceil(share / 0.3 - 1e-9), `answers until the share of $${share} is spent`);
+    assert.equal(stop.status, 429);
     const body = await stop.json();
     assert.equal(body.error.type, 'budget_error');
     assert.match(body.error.message, /your share/);
     assert.equal((await one('198.51.100.2')).status, 200, 'another visitor goes on');
-    assert.ok(Math.abs((await spentTodayByIp(e, 'italiano', '203.0.113.7')) - 0.6) < 1e-9);
-    assert.ok(Math.abs((await spentToday(e, 'italiano')) - 0.9) < 1e-9);
+    assert.ok(Math.abs((await spentTodayByIp(e, 'italiano', '203.0.113.7')) - answered * 0.3) < 1e-9);
+    assert.ok(Math.abs((await spentToday(e, 'italiano')) - (answered + 1) * 0.3) < 1e-9);
     assert.ok([...e.VOICE_CACHE.store.keys()].every(k => !k.includes('203.0.113.7')), 'no raw IP in any key');
   } finally { globalThis.fetch = real; }
 });
