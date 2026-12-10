@@ -39,8 +39,8 @@ const BOOK = id => ({
 const publish = (e, kind, id, body) => call(e, `/files/italiano/${kind}/${id}`, { method: 'PUT', body });
 const listed = async (e, kind = 'texts') => (await call(e, `/files/italiano/${kind}`)).json();
 
-test('italiano: what readers publish waits for review', () => {
-  assert.equal(APPS.italiano.review, true);
+test('italiano: what readers publish is listed at once, without review', () => {
+  assert.equal(APPS.italiano.review, false);
   assert.ok(APPS.italiano.autoHideReports > 0);
   assert.ok(APPS.italiano.dailyUsdPerIp > 0 && APPS.italiano.dailyUsdPerIp < APPS.italiano.dailyUsd);
 });
@@ -61,7 +61,14 @@ test('admin: without the token, or with a wrong one, the routes do not exist', a
   assert.equal((await adminCall(e, '/admin/italiano/texts')).status, 200);
 });
 
-test('admin: pending, approved and listed; removed, gone, named under removed, never again', async () => {
+/** Runs a test with italiano's review switched on, and puts it back afterwards. */
+const withReview = fn => async () => {
+  const before = APPS.italiano.review;
+  APPS.italiano.review = true;
+  try { await fn(); } finally { APPS.italiano.review = before; }
+};
+
+test('admin: pending, approved and listed; removed, gone, named under removed, never again', withReview(async () => {
   const e = env();
   const sent = await publish(e, 'texts', 'ai-1', TEXT('ai-1'));
   assert.equal(sent.status, 201);
@@ -87,7 +94,7 @@ test('admin: pending, approved and listed; removed, gone, named under removed, n
   assert.deepEqual(await again.json(), { stored: false, status: 'removed' }, 'a removed id cannot be published again');
   assert.equal((await adminCall(e, '/admin/italiano/texts/ai-1/approve', 'POST')).status, 409);
   assert.equal((await adminCall(e, '/admin/italiano/texts/missing/approve', 'POST')).status, 404);
-});
+}));
 
 test('admin: removing a book takes its cover; a cover alone can be removed so that it is drawn again', async () => {
   const e = env();
@@ -101,7 +108,7 @@ test('admin: removing a book takes its cover; a cover alone can be removed so th
   assert.equal(e.VOICE_CACHE.store.has('italiano/files/covers/fixed-book'), false);
 });
 
-test('reports: counted for the owner, and enough of them hide the item again', async () => {
+test('reports: counted for the owner, and enough of them hide the item again', withReview(async () => {
   const e = env();
   await publish(e, 'texts', 'ai-1', TEXT('ai-1'));
   assert.equal((await call(e, '/files/italiano/report/texts/ai-1', { method: 'POST', body: { reason: 'spam' } })).status, 404, 'only what is published');
@@ -126,7 +133,7 @@ test('reports: counted for the owner, and enough of them hide the item again', a
   // Approved again after a look, it is listed again.
   await adminCall(e, '/admin/italiano/texts/ai-1/approve', 'POST');
   assert.deepEqual((await listed(e)).items.map(i => i.id), ['ai-1']);
-});
+}));
 
 test('reports: the origin check, other kinds and the rate limit', async () => {
   const e = env({ REPORT_LIMIT: fakeLimiter(1) });

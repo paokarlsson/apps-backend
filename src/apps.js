@@ -35,8 +35,9 @@ export const APPS = {
     // Written once, listed with GET /files/italiano/<kind>.
     shared: { texts: 256 * 1024, books: 2 * 1024 * 1024 },
     // True: what is published waits for review before it is listed. False: listed at once.
-    // Approve or remove with scripts/review.mjs (see moderation.js).
-    review: true,
+    // Approve or remove with scripts/review.mjs (see moderation.js). Italiano publishes what
+    // Claude writes for a reader automatically, so it is listed at once; reports still hide it.
+    review: false,
     // An item that this many readers report goes back to pending until it has been looked at.
     autoHideReports: 3,
     // Each visitor's share of the daily budget, in dollars, so that one reader or one script
